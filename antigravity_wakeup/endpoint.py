@@ -70,3 +70,34 @@ class PrimedMarker:
             os.remove(self.path(conversation_id))
         except OSError:
             pass
+
+
+class CurrentConversation:
+    """Which conversation an agy process is working in now, written by the hook and read by the poker."""
+
+    @staticmethod
+    def path(agy_pid: int, primed_dir: Optional[str] = None) -> str:
+        return os.path.join(primed_dir or paths.PRIMED_DIR, f"agy-{agy_pid}.current.json")
+
+    @classmethod
+    def read(cls, agy_pid: int, primed_dir: Optional[str] = None) -> Optional[str]:
+        try:
+            with open(cls.path(agy_pid, primed_dir), "r", encoding="utf-8") as f:
+                conv = json.load(f).get("conversation_id")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return conv if isinstance(conv, str) else None
+
+    @classmethod
+    def write(cls, agy_pid: int, conversation_id: str, primed_dir: Optional[str] = None):
+        if cls.read(agy_pid, primed_dir) == conversation_id:
+            return
+        target = cls.path(agy_pid, primed_dir)
+        tmp = f"{target}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"conversation_id": conversation_id}, f)
+            os.replace(tmp, target)
+        except OSError as e:
+            logger.error(f"Failed to write current conversation: {e}")

@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from .agentapi import AgentApi
 from .control import ControlServer
-from .endpoint import Endpoint, InvalidEndpoint, PrimedMarker
+from .endpoint import CurrentConversation, Endpoint, InvalidEndpoint, PrimedMarker
 from .pinning import AgyProcessPin
 
 logger = logging.getLogger("antigravity_wakeup")
@@ -44,7 +44,14 @@ class AgyPoker:
 
     @property
     def primed(self) -> bool:
-        return self._endpoint is not None
+        """True when the stored endpoint is for the conversation its agy process is working in now."""
+        endpoint = self._endpoint
+        if endpoint is None:
+            return False
+        if endpoint.agy_pid is None:
+            return True
+        current = CurrentConversation.read(endpoint.agy_pid)
+        return current is None or current == endpoint.conversation_id
 
     async def serve_control_socket(self, path: str):
         await ControlServer(self.handle_request).serve(path)

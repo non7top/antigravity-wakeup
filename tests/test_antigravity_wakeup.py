@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from antigravity_wakeup import paths
 from antigravity_wakeup.command import PrimeCommand
+from antigravity_wakeup.endpoint import CurrentConversation
 from antigravity_wakeup.hook import PrimeHook
 from antigravity_wakeup.pinning import AgyProcessPin
 from antigravity_wakeup.poker import AgyPoker
@@ -133,6 +134,32 @@ class TestPrimeHook(unittest.TestCase):
     def test_unsafe_or_missing_conversation_id_is_ignored(self):
         self.assertEqual(self.decide(conversationId="../x"), {})
         self.assertEqual(self.decide(conversationId=None), {})
+
+    def test_records_the_current_conversation_for_the_agy_process(self):
+        with mock.patch.object(PrimeHook, "_agy_ancestor_pid", return_value=4321):
+            self.decide()
+            self.assertEqual(CurrentConversation.read(4321, self.primed_dir), self.CONV)
+            self.decide(conversationId="other-conv")
+            self.assertEqual(CurrentConversation.read(4321, self.primed_dir), "other-conv")
+
+    def test_records_nothing_without_an_agy_ancestor(self):
+        with mock.patch.object(PrimeHook, "_agy_ancestor_pid", return_value=None):
+            self.decide()
+        self.assertEqual([n for n in os.listdir(self.primed_dir) if n.endswith(".current.json")], [])
+
+    def test_agy_ancestor_is_found_through_intermediate_processes(self):
+        me = os.getpid()
+        tree = {me: ("hook", 500), 500: ("sh", 600), 600: ("agy", 700), 700: ("bash", 1)}
+        proc = os.path.join(self.tmp_dir.name, "proc")
+        for pid, (comm, ppid) in tree.items():
+            os.makedirs(os.path.join(proc, str(pid)))
+            with open(os.path.join(proc, str(pid), "stat"), "w", encoding="utf-8") as f:
+                f.write(f"{pid} ({comm}) ) S {ppid} 0 0\n")
+            with open(os.path.join(proc, str(pid), "comm"), "w", encoding="utf-8") as f:
+                f.write(comm + "\n")
+        self.assertEqual(PrimeHook._agy_ancestor_pid(proc), 600)
+        os.remove(os.path.join(proc, "600", "comm"))
+        self.assertIsNone(PrimeHook._agy_ancestor_pid(proc))
 
 
 class TestResolveAgyExecutable(unittest.TestCase):
@@ -282,6 +309,18 @@ class TestAgyPoker(PokerFixture):
         await self.control(self.prime_request())
         await self.control(self.prime_request())
         self.assertTrue(os.path.exists(os.path.join(self.primed_dir, "conv-1.json")))
+
+    async def test_primed_follows_the_conversation_the_agy_process_is_in(self):
+        await self.control(self.prime_request(agy_pid=os.getpid(), agy_started=AgyProcessPin.started_at(os.getpid())))
+        self.assertTrue(self.poker.primed)
+        CurrentConversation.write(os.getpid(), "conv-1")
+        self.assertTrue(self.poker.primed)
+        CurrentConversation.write(os.getpid(), "conv-2")
+        self.assertFalse(self.poker.primed)
+        self.assertFalse((await self.control({"op": "status"}))["primed"])
+        await self.control(self.prime_request(conversation_id="conv-2", agy_pid=os.getpid(),
+                                              agy_started=AgyProcessPin.started_at(os.getpid())))
+        self.assertTrue(self.poker.primed)
 
     async def test_prime_rejects_unsafe_conversation_id(self):
         reply = await self.control(self.prime_request(conversation_id="../../etc/x"))
